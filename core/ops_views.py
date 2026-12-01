@@ -16,7 +16,8 @@ import hmac
 import os
 import re
 import subprocess
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone as dt_timezone
+from http import HTTPStatus
 from pathlib import Path
 
 from django.apps import apps
@@ -24,6 +25,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import connection
 from django.db import models as dj_models
+from django.db.models import Sum
 from django.db.migrations.executor import MigrationExecutor
 from django.http import Http404, JsonResponse
 from django.utils import timezone
@@ -159,6 +161,22 @@ def ops_errors(request):
     })
 
 
+# Statistiche 5xx: quanto leggere al massimo dalla coda dell'error log.
+ERROR_LOG_STATS_MAX_BYTES = 16 * 1024 * 1024
+# Django scrive nell'error log ogni risposta >= 400 come
+# "<timestamp>: <reason phrase>: <path>" (django.request, log_response).
+_REASON_5XX = {s.phrase: s.value for s in HTTPStatus if 500 <= s.value < 600}
+_RESPONSE_RE = re.compile(
+    r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:,\d+)?: ([A-Za-z][A-Za-z -]*?): /')
+
+# Finestra fissa per coorti e "attivi recenti": le ultime 4 settimane.
+FINESTRA_COORTI = timedelta(days=28)
+# Modelli il cui campo utente è il destinatario, non l'autore: i record li crea
+# il sistema (notifiche automatiche, comunicazioni a tutti) e non contano
+# come scritture dell'utente.
+_NON_SCRITTURE = {'Notifica'}
+
+
 def _creation_field(model):
     for field in model._meta.get_fields():
         if isinstance(field, (dj_models.DateTimeField, dj_models.DateField)) and getattr(field, 'auto_now_add', False):
@@ -173,11 +191,143 @@ def _user_fk(model, user_model):
     return None
 
 
+def _autori(model, created, user_fk, since):
+    """Id degli utenti che hanno creato record di ``model`` da ``since``."""
+    return set(model.objects.filter(**{f'{created}__gte': since})
+               .exclude(**{f'{user_fk}__isnull': True})
+               .values_list(user_fk, flat=True).distinct())
+
+
+def _chiave_coorte(date_joined, granularita):
+    giorno = timezone.localtime(date_joined).date()
+    if granularita == 'settimana':
+        anno, settimana, _ = giorno.isocalendar()
+        return f'{anno}-W{settimana:02d}'
+    return f'{giorno.year}-{giorno.month:02d}'
+
+
+def _coorti(User, granularita, login_da, scrittori):
+    """Utenti per settimana (ISO) o mese di iscrizione, con l'attività recente.
+
+    ``login_da``: inizio della finestra per il login; ``scrittori``: id degli
+    utenti con almeno una scrittura nella stessa finestra.
+    """
+    coorti = {}
+    for uid, joined, last_login in User.objects.values_list('id', 'date_joined', 'last_login'):
+        riga = coorti.setdefault(_chiave_coorte(joined, granularita), {
+            'iscritti': 0, 'login': 0, 'scrittura': 0, 'login_o_scrittura': 0,
+        })
+        riga['iscritti'] += 1
+        login = last_login is not None and last_login >= login_da
+        scrittura = uid in scrittori
+        riga['login'] += login
+        riga['scrittura'] += scrittura
+        riga['login_o_scrittura'] += login or scrittura
+    return [{'coorte': chiave, **coorti[chiave]} for chiave in sorted(coorti)]
+
+
+def _chat_ai(now):
+    """Messaggi AI di oggi dai contatori giornalieri del profilo.
+
+    Non esiste un modello con i singoli messaggi: i contatori ``ai_*_today``
+    si azzerano a mezzanotte UTC e contano solo le richieste fatte con la
+    chiave condivisa (non quelle con chiave Gemini personale). Per questo il
+    conteggio sul periodo non è disponibile.
+    """
+    from .models import Profilo
+
+    validi = Profilo.objects.filter(ai_requests_reset_at__gt=now)
+    totali = validi.aggregate(chat=Sum('ai_chat_today'), voce=Sum('ai_voice_today'))
+    return {
+        'periodo_disponibile': False,
+        'oggi': {
+            'messaggi_chat': totali['chat'] or 0,
+            'utenti_chat': validi.filter(ai_chat_today__gt=0).count(),
+            'richieste_voce': totali['voce'] or 0,
+            'utenti_voce': validi.filter(ai_voice_today__gt=0).count(),
+        },
+        'nota': 'nessun modello dei messaggi: solo contatori di oggi (UTC), '
+                'chiave condivisa; le richieste con chiave personale non sono contate',
+    }
+
+
+def _errori_5xx(since):
+    """Risposte 5xx registrate da Django nell'error log dopo ``since``.
+
+    Conta le righe ``<timestamp>: <reason phrase 5xx>: <path>``. Non vede gli
+    errori che non passano da Django (502/504 del proxy, worker uccisi) né i
+    file di log già ruotati: ``copre_periodo`` dice se il log letto inizia
+    prima di ``since``.
+    """
+    path = Path(os.environ.get('OPS_ERROR_LOG', DEFAULT_ERROR_LOG))
+    if not path.exists():
+        return {'disponibile': False, 'motivo': 'error log assente'}
+
+    since_utc = since.astimezone(dt_timezone.utc).replace(tzinfo=None)
+    size = path.stat().st_size
+    totale = 0
+    per_tipo = {}
+    per_giorno = {}
+    primo_ts = None
+    with path.open('rb') as fh:
+        if size > ERROR_LOG_STATS_MAX_BYTES:
+            fh.seek(size - ERROR_LOG_STATS_MAX_BYTES)
+            fh.readline()  # scarta la riga tagliata a metà
+        for raw in fh:
+            line = raw.decode('utf-8', errors='replace')
+            if primo_ts is None:
+                ts_match = _TS_RE.match(line)
+                if ts_match:
+                    primo_ts = ts_match.group(1)
+            match = _RESPONSE_RE.match(line)
+            if not match or match.group(2) not in _REASON_5XX:
+                continue
+            if datetime.strptime(match.group(1), '%Y-%m-%d %H:%M:%S') < since_utc:
+                continue
+            totale += 1
+            tipo = f'{_REASON_5XX[match.group(2)]} {match.group(2)}'
+            per_tipo[tipo] = per_tipo.get(tipo, 0) + 1
+            giorno = match.group(1)[:10]
+            per_giorno[giorno] = per_giorno.get(giorno, 0) + 1
+
+    copre = primo_ts is not None and datetime.strptime(primo_ts, '%Y-%m-%d %H:%M:%S') <= since_utc
+    return {
+        'disponibile': True,
+        'totale': totale,
+        'per_tipo': per_tipo,
+        'per_giorno': dict(sorted(per_giorno.items())),
+        'log_dal': primo_ts,
+        'copre_periodo': copre,
+    }
+
+
 @require_GET
 def ops_stats(request):
-    """Conteggi aggregati per modello: totale, nuovi nel periodo, utenti attivi.
+    """Statistiche d'uso aggregate. Nessun dato personale: solo numeri.
 
-    Nessun dato personale: solo numeri. ``days`` (default 30) definisce il periodo.
+    Parametri: ``days`` (default 30, 1-366) definisce il periodo;
+    ``coorti`` = ``mese`` (default) o ``settimana`` sceglie la granularità
+    delle coorti di iscrizione.
+
+    Definizioni:
+
+    - ``utenti.attivi_periodo``: utenti che nel periodo hanno creato almeno un
+      record in un modello di ``core`` con un campo utente (FK a User) e una
+      data di creazione automatica (``auto_now_add``). Sono "scritture".
+      Conta il primo campo utente del modello (es. ``utente``, ``proprietario``,
+      ``creatore``). Esclusi i modelli in ``_NON_SCRITTURE`` (``Notifica``: il
+      campo utente è il destinatario), che restano comunque in ``modelli``.
+      Le modifiche a record esistenti non contano.
+    - ``utenti.login_periodo``: utenti con ``last_login`` nel periodo. Il campo
+      si aggiorna al login dal sito, all'emissione del token JWT e, al massimo
+      una volta l'ora, a ogni chiamata API autenticata
+      (``core.authentication.JWTAuthenticationWithActivity``).
+    - ``utenti.login_o_attivi_periodo``: unione dei due insiemi.
+    - ``coorti``: utenti per mese o settimana ISO di iscrizione (ora locale),
+      con quanti hanno fatto login, una scrittura, o l'uno o l'altra nelle
+      ultime 4 settimane (finestra fissa, indipendente da ``days``).
+    - ``chat_ai``: solo i contatori di oggi, vedi ``_chat_ai``.
+    - ``errori_5xx``: risposte 5xx dall'error log nel periodo, vedi ``_errori_5xx``.
     """
     denied = _check_token(request)
     if denied:
@@ -187,38 +337,50 @@ def ops_stats(request):
         days = max(1, min(int(request.GET.get('days', 30)), 366))
     except ValueError:
         days = 30
+    granularita = 'settimana' if request.GET.get('coorti') == 'settimana' else 'mese'
     now = timezone.now()
     since = now - timedelta(days=days)
     since_7 = now - timedelta(days=7)
+    since_coorti = now - FINESTRA_COORTI
 
     User = get_user_model()
+    login_ids = set(User.objects.filter(last_login__gte=since).values_list('id', flat=True))
     users = {
         'totale': User.objects.count(),
         'nuovi_periodo': User.objects.filter(date_joined__gte=since).count(),
-        'login_periodo': User.objects.filter(last_login__gte=since).count(),
+        'login_periodo': len(login_ids),
         'login_7_giorni': User.objects.filter(last_login__gte=since_7).count(),
     }
 
     per_model = {}
     attivi = set()
+    scrittori_coorti = set()
     for model in apps.get_app_config('core').get_models():
         entry = {'totale': model.objects.count()}
         created = _creation_field(model)
         if created:
-            recent = model.objects.filter(**{f'{created}__gte': since})
-            entry['nuovi_periodo'] = recent.count()
+            entry['nuovi_periodo'] = model.objects.filter(**{f'{created}__gte': since}).count()
             user_fk = _user_fk(model, User)
             if user_fk:
-                ids = set(recent.exclude(**{f'{user_fk}__isnull': True})
-                          .values_list(user_fk, flat=True).distinct())
+                ids = _autori(model, created, user_fk, since)
                 entry['utenti_distinti_periodo'] = len(ids)
-                attivi |= ids
+                if model.__name__ not in _NON_SCRITTURE:
+                    attivi |= ids
+                    scrittori_coorti |= _autori(model, created, user_fk, since_coorti)
         per_model[model.__name__] = entry
 
     users['attivi_periodo'] = len(attivi)
+    users['login_o_attivi_periodo'] = len(attivi | login_ids)
     return JsonResponse({
         'periodo_giorni': days,
         'generato': now.isoformat(),
         'utenti': users,
+        'coorti': {
+            'granularita': granularita,
+            'finestra_giorni': FINESTRA_COORTI.days,
+            'righe': _coorti(User, granularita, since_coorti, scrittori_coorti),
+        },
+        'chat_ai': _chat_ai(now),
+        'errori_5xx': _errori_5xx(since),
         'modelli': per_model,
     })
