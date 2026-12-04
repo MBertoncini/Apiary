@@ -165,13 +165,18 @@ def _http_get_json(url: str, params: dict, timeout: int = 15) -> dict | None:
         logger.warning("Open-Meteo request error: %s", e)
         return None
     if r.status_code != 200:
-        logger.warning("Open-Meteo HTTP %s: %s", r.status_code, r.text[:200])
+        # 429 = limite dell'API pubblica, condiviso per IP su PythonAnywhere:
+        # atteso, non un guasto. Nessun retry qui perché si è dentro una
+        # richiesta web; la pagina mostra i dati che ci sono.
+        livello = logging.INFO if r.status_code == 429 else logging.WARNING
+        logger.log(livello, "Open-Meteo HTTP %s: %s", r.status_code, r.text[:200])
         return None
     try:
-        return r.json()
+        payload = r.json()
     except ValueError as e:
         logger.warning("Open-Meteo JSON decode error: %s", e)
         return None
+    return payload if isinstance(payload, dict) else None
 
 
 def _fetch_open_meteo(lat: float, lon: float) -> dict | None:
