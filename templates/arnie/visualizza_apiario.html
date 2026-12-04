@@ -385,8 +385,8 @@
     </div>
 </div>
 
-<!-- Note dell'apiario -->
-{% if apiario.note %}
+<!-- Note dell'apiario (non per chi lo vede solo perche' pubblico) -->
+{% if apiario.note and mostra_note %}
 <div class="row">
     <div class="col-12 mb-4">
         <div class="card">
@@ -1339,7 +1339,7 @@ const PIANTINA = (() => {
       +(nGabbia>0?'<div class="d-flex justify-content-between mb-1"><small class="text-muted">Gabbia Regina</small><small class="fw-semibold" style="color:#7E57C2">'+nGabbia+' tel.</small></div>':'')
       +(a.ultimo_controllo?'<div class="d-flex justify-content-between mb-1"><small class="text-muted">Controllo</small><small>'+a.ultimo_controllo+'</small></div>':'')
       +(w?'<div class="mt-1">'+w+'</div>':'')
-      +(a.note?'<p class="mb-0 mt-2 fst-italic" style="font-size:.72rem;color:#666">"'+a.note+'"</p>':'')
+      +(a.note?'<p class="mb-0 mt-2 fst-italic" style="font-size:.72rem;color:#666">"'+String(a.note).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))+'"</p>':'')
       +'<button onclick="PIANTINA.scrollToArnia(\''+id+'\')" class="btn btn-sm w-100 mt-2 fw-semibold" style="background:#D3A121;color:#3A2E21;border:none"><i class="bi bi-arrow-down-circle me-1"></i>Vedi dettagli</button></div>';
     infoEl.style.display='block';
   }

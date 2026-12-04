@@ -42,7 +42,7 @@ from .forms import (
 )
 from .decorators import (
     richiedi_proprietario_o_gruppo, richiedi_appartenenza_gruppo, 
-    richiedi_ruolo_admin, richiedi_permesso_scrittura
+    richiedi_ruolo_admin, richiedi_permesso_scrittura, vede_dettagli_apiario,
 )
 
 
@@ -201,6 +201,9 @@ def visualizza_apiario(request, apiario_id, data=None):
     except Exception:
         layout_json = '{}'
 
+    # Chi vede l'apiario solo perche' pubblico non vede le note
+    mostra_note = vede_dettagli_apiario(request.user, apiario)
+
     ctrl_by_arnia = {ctrl.arnia_id: ctrl for ctrl in ultimi_controlli}
     arnie_map_data = json.dumps({
         str(a.id): {
@@ -215,7 +218,7 @@ def visualizza_apiario(request, apiario_id, data=None):
             'telaini_config': ctrl_by_arnia[a.id].telaini_config if a.id in ctrl_by_arnia else None,
             'problemi_sanitari': ctrl_by_arnia[a.id].problemi_sanitari if a.id in ctrl_by_arnia else False,
             'sciamatura': ctrl_by_arnia[a.id].sciamatura if a.id in ctrl_by_arnia else False,
-            'note': ((ctrl_by_arnia[a.id].note or '')[:80]) if a.id in ctrl_by_arnia else '',
+            'note': ((ctrl_by_arnia[a.id].note or '')[:80]) if mostra_note and a.id in ctrl_by_arnia else '',
         }
         for a in arnie
     })
@@ -230,8 +233,9 @@ def visualizza_apiario(request, apiario_id, data=None):
         'trattamenti_per_arnia': trattamenti_per_arnia,
         'layout_json': layout_json,
         'arnie_map_data': arnie_map_data,
+        'mostra_note': mostra_note,
     }
-    
+
     # Se l'apiario è condiviso con un gruppo, aggiungi informazioni
     if apiario.gruppo and apiario.condiviso_con_gruppo:
         # Ottieni il ruolo dell'utente nel gruppo
@@ -241,9 +245,10 @@ def visualizza_apiario(request, apiario_id, data=None):
             context['is_proprietario'] = apiario.proprietario == request.user
             context['can_edit'] = membro.ruolo in ['admin', 'editor'] or apiario.proprietario == request.user
         except MembroGruppo.DoesNotExist:
-            # Se l'utente non è membro del gruppo ma può comunque accedere (es. proprietario)
-            context['is_proprietario'] = True
-            context['can_edit'] = True
+            # Non membro: il proprietario, oppure un visitatore di un apiario
+            # pubblico, che resta in sola lettura
+            context['is_proprietario'] = apiario.proprietario == request.user
+            context['can_edit'] = apiario.proprietario == request.user
     else:
         # Se non è condiviso, solo il proprietario può modificare
         context['is_proprietario'] = apiario.proprietario == request.user

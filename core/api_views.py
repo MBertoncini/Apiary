@@ -54,7 +54,9 @@ from .serializers import (
     VarroaCheckpointSerializer,
     PesataMelarioSerializer, AlimentazioneSerializer, NomadismoEventSerializer,
     NotificaSerializer,
+    ApiarioVisitatoreSerializer, ArniaVisitatoreSerializer,
 )
+from .decorators import vede_dettagli_apiario
 from .storia_regine import apri_storia, chiudi_storia, chiudi_storia_colonia
 
 logger = logging.getLogger(__name__)
@@ -194,15 +196,34 @@ class ApiarioViewSet(viewsets.ModelViewSet):
                 Q(pk__in=base_qs) | Q(visibilita_mappa='pubblico')
             ).distinct()
         return base_qs
-    
+
+    def retrieve(self, request, *args, **kwargs):
+        """
+        Dettaglio di un apiario. Chi lo vede solo perche' pubblico (ne'
+        proprietario ne' membro del gruppo) riceve una versione ridotta,
+        senza note e gruppo.
+        """
+        apiario = self.get_object()
+        if vede_dettagli_apiario(request.user, apiario):
+            serializer = self.get_serializer(apiario)
+        else:
+            serializer = ApiarioVisitatoreSerializer(
+                apiario, context=self.get_serializer_context()
+            )
+        return Response(serializer.data)
+
     @action(detail=True, methods=['get'])
     def arnie(self, request, pk=None):
         """
         Restituisce tutte le arnie associate a un apiario.
+        Senza le note delle arnie per chi vede l'apiario solo perche' pubblico.
         """
         apiario = self.get_object()
         arnie = Arnia.objects.filter(apiario=apiario)
-        serializer = ArniaSerializer(arnie, many=True)
+        if vede_dettagli_apiario(request.user, apiario):
+            serializer = ArniaSerializer(arnie, many=True)
+        else:
+            serializer = ArniaVisitatoreSerializer(arnie, many=True)
         return Response(serializer.data)
     
     @action(detail=True, methods=['get'])
