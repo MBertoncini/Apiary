@@ -2546,6 +2546,8 @@ from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer, TokenRefreshSerializer
 from rest_framework_simplejwt.exceptions import InvalidToken, TokenError, AuthenticationFailed as JWTAuthFailed
 from rest_framework.exceptions import APIException
+from django.contrib.auth import get_user_model
+from django.db import IntegrityError
 
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
     """
@@ -2603,10 +2605,8 @@ class CustomTokenObtainPairView(TokenObtainPairView):
         except APIException:
             # Errori HTTP normali (401, 400, ecc.) — DRF li gestisce da solo
             raise
-        except Exception as e:
-            import traceback
-            print(f"Error in token endpoint: {str(e)}")
-            print(traceback.format_exc())
+        except Exception:
+            logger.exception("Errore imprevisto nel login con token")
             return Response(
                 {"detail": "Errore interno del server. Riprova più tardi."},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
@@ -2620,8 +2620,25 @@ class CustomTokenRefreshSerializer(TokenRefreshSerializer):
         try:
             return super().validate(attrs)
         except TokenError as e:
-            # Gestisci in modo specifico gli errori di token
-            raise InvalidToken(str(e))
+            # Token malformato, scaduto, di tipo sbagliato o gia' in blacklist
+            # (gia' usato per un rinnovo precedente: i token ruotano)
+            raise InvalidToken(
+                f"Token di rinnovo non valido ({e}). Effettua nuovamente il login."
+            )
+        except get_user_model().DoesNotExist:
+            # simplejwt 5.5 cerca l'utente del token con .get(): se l'account
+            # e' stato eliminato solleva DoesNotExist, che diventava un 500
+            raise InvalidToken(
+                "Utente del token non trovato. Effettua nuovamente il login."
+            )
+        except IntegrityError:
+            # Due refresh concorrenti con lo stesso token: l'altro lo ha gia'
+            # messo in blacklist/ruotato (vincoli unici su OutstandingToken.jti
+            # e BlacklistedToken.token)
+            logger.info("Refresh token concorrente: token gia' ruotato da un'altra richiesta")
+            raise InvalidToken(
+                "Token gia' rinnovato da un'altra richiesta. Effettua nuovamente il login."
+            )
 
 class CustomTokenRefreshView(TokenRefreshView):
     """
@@ -2636,11 +2653,10 @@ class CustomTokenRefreshView(TokenRefreshView):
             # Token scaduto/blacklistato (InvalidToken) → 401 gestito da DRF,
             # non va trasformato in un 500
             raise
-        except Exception as e:
-            # Log dell'errore per il debug
-            import traceback
-            print(f"Error in token refresh endpoint: {str(e)}")
-            print(traceback.format_exc())
+        except Exception:
+            # Errore davvero imprevisto (es. database): traceback nel log.
+            # Il token non va nel messaggio.
+            logger.exception("Errore imprevisto nel refresh del token")
 
             # Restituisci una risposta più utile
             return Response(
