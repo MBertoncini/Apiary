@@ -3357,6 +3357,8 @@ def meteo_by_location(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
+    non_disponibile = Response({"detail": "Servizio meteo non disponibile."},
+                               status=status.HTTP_502_BAD_GATEWAY)
     try:
         r = _requests.get('https://api.open-meteo.com/v1/forecast', params={
             'latitude': lat_f,
@@ -3365,23 +3367,31 @@ def meteo_by_location(request):
             'wind_speed_unit': 'ms',
             'timezone': 'auto',
         }, timeout=15)
-        if r.status_code != 200:
-            return Response({"detail": "Servizio meteo non disponibile."},
-                            status=status.HTTP_502_BAD_GATEWAY)
-        data = r.json().get('current') or {}
-        weather_code = data.get('weather_code')
-        is_day = bool(data.get('is_day', 1))
-        return Response({
-            'temperature': data.get('temperature_2m'),
-            'humidity': data.get('relative_humidity_2m'),
-            'description': descrizione_da_wmo_code(weather_code, is_day=is_day),
-            'icon': icona_da_wmo_code(weather_code, is_day=is_day),
-        })
-    except Exception as e:
-        return Response(
-            {"detail": f"Errore: {str(e)}"},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        )
+    except _requests.RequestException as e:
+        # Timeout o rete: è il servizio esterno a mancare, non un errore nostro.
+        logger.warning("Open-Meteo non raggiungibile (meteo_by_location): %s",
+                       e.__class__.__name__)
+        return non_disponibile
+    if r.status_code != 200:
+        livello = logging.INFO if r.status_code == 429 else logging.WARNING
+        logger.log(livello, "Open-Meteo HTTP %s (meteo_by_location)", r.status_code)
+        return non_disponibile
+    try:
+        payload = r.json()
+    except ValueError:
+        logger.warning("Open-Meteo: risposta non JSON (meteo_by_location)")
+        return non_disponibile
+    data = payload.get('current') if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        data = {}
+    weather_code = data.get('weather_code')
+    is_day = bool(data.get('is_day', 1))
+    return Response({
+        'temperature': data.get('temperature_2m'),
+        'humidity': data.get('relative_humidity_2m'),
+        'description': descrizione_da_wmo_code(weather_code, is_day=is_day),
+        'icon': icona_da_wmo_code(weather_code, is_day=is_day),
+    })
 
 
 @api_view(['POST'])

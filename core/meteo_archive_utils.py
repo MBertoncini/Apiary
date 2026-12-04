@@ -81,13 +81,18 @@ def _http_get(url: str, params: dict, timeout: int = 30) -> dict | None:
         logger.warning("Open-Meteo request error: %s", e)
         return None
     if r.status_code != 200:
-        logger.warning("Open-Meteo HTTP %s: %s", r.status_code, r.text[:200])
+        # 429 = limite dell'API pubblica (per IP, condiviso su PythonAnywhere):
+        # atteso, si registra a livello info. I giorni non scritti restano
+        # mancanti e il cron giornaliero li richiede di nuovo.
+        livello = logging.INFO if r.status_code == 429 else logging.WARNING
+        logger.log(livello, "Open-Meteo HTTP %s: %s", r.status_code, r.text[:200])
         return None
     try:
-        return r.json()
+        payload = r.json()
     except ValueError as e:
         logger.warning("Open-Meteo JSON error: %s", e)
         return None
+    return payload if isinstance(payload, dict) else None
 
 
 @dataclass

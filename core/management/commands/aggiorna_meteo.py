@@ -1,5 +1,7 @@
 # core/management/commands/aggiorna_meteo.py
 
+import time
+
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 from core.models import Apiario, DatiMeteo
@@ -40,16 +42,17 @@ class Command(BaseCommand):
                 meteo = aggiorna_dati_meteo(apiario)
                 if meteo:
                     count_meteo += 1
-                
+
                 # Aggiorna anche le previsioni ogni 3 ore
                 previsioni = aggiorna_previsioni_meteo(apiario)
                 if previsioni:
                     count_previsioni += 1
-            
-            # Evita di sovraccaricare l'API con troppe richieste consecutive
-            if count_meteo > 0 and count_meteo % 10 == 0:
-                self.stdout.write(f"Aggiornati {count_meteo} apiari, pausa di 2 secondi...")
-                time.sleep(2)
+
+                # Evita di sovraccaricare l'API con troppe richieste consecutive
+                # (una pausa ogni 10 aggiornamenti riusciti, non a ogni giro).
+                if meteo and count_meteo % 10 == 0:
+                    self.stdout.write(f"Aggiornati {count_meteo} apiari, pausa di 2 secondi...")
+                    time.sleep(2)
         
         self.stdout.write(self.style.SUCCESS(f'Aggiornati dati meteo per {count_meteo} apiari.'))
         self.stdout.write(self.style.SUCCESS(f'Aggiornate previsioni per {count_previsioni} apiari.'))
