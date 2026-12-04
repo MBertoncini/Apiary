@@ -91,6 +91,18 @@ class ApiarioSerializer(serializers.ModelSerializer):
         return super().create(validated_data)
 
 
+class ApiarioVisitatoreSerializer(ApiarioSerializer):
+    """Dettaglio in sola lettura di un apiario pubblico per chi non e' ne'
+    proprietario ne' membro del suo gruppo: senza `note` e `gruppo`.
+    La posizione resta quella di ApiarioSerializer."""
+
+    class Meta(ApiarioSerializer.Meta):
+        fields = [
+            f for f in ApiarioSerializer.Meta.fields
+            if f not in ('note', 'gruppo')
+        ]
+
+
 # Offuscamento server-side della posizione degli apiari "pubblici" mostrati
 # sulla mappa community (anti-furto / anti-doxxing).
 #
@@ -196,6 +208,14 @@ class ArniaSerializer(serializers.ModelSerializer):
             'colore_hex', 'tipo_arnia', 'data_installazione', 'note', 'attiva',
             'attrezzatura', 'nfc_id'
         ]
+
+
+class ArniaVisitatoreSerializer(ArniaSerializer):
+    """Arnie di un apiario pubblico viste da chi non e' ne' proprietario ne'
+    membro del gruppo: senza `note`."""
+
+    class Meta(ArniaSerializer.Meta):
+        fields = [f for f in ArniaSerializer.Meta.fields if f != 'note']
 
 # Serializzatore Controllo Arnia (versione dettagliata)
 class ControlloArniaDetailSerializer(serializers.ModelSerializer):

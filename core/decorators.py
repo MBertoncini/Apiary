@@ -7,6 +7,21 @@ from django.http import HttpResponseForbidden
 
 from .models import MembroGruppo, Apiario, Gruppo, Arnia, Melario
 
+def vede_dettagli_apiario(user, apiario):
+    """
+    True per il proprietario dell'apiario e per i membri del suo gruppo.
+    False per chi lo vede solo perche' e' pubblico: a questi utenti non vanno
+    mostrate le note (dell'apiario, delle arnie, dei controlli).
+    """
+    if not user.is_authenticated:
+        return False
+    if apiario.proprietario_id == user.id:
+        return True
+    return bool(apiario.gruppo_id) and MembroGruppo.objects.filter(
+        utente=user, gruppo_id=apiario.gruppo_id
+    ).exists()
+
+
 def richiedi_appartenenza_gruppo(view_func):
     """
     Decorator che verifica che l'utente appartenga al gruppo specificato nella vista.
