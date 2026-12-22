@@ -57,6 +57,10 @@ from .serializers import (
     ApiarioVisitatoreSerializer, ArniaVisitatoreSerializer,
 )
 from .decorators import vede_dettagli_apiario
+from .permessi_api import (
+    VerificaRiferimentiMixin, verifica_riferimenti,
+    SCRITTURA, LETTURA, GRUPPO, GRUPPO_ADMIN, PROPRIO, ATTREZZATURA, CLIENTE,
+)
 from .storia_regine import apri_storia, chiudi_storia, chiudi_storia_colonia
 
 logger = logging.getLogger(__name__)
@@ -171,12 +175,13 @@ class IsOwnerOrGroupRole(permissions.BasePermission):
 
         return False
 
-class ApiarioViewSet(viewsets.ModelViewSet):
+class ApiarioViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """
     API endpoint per gestire gli apiari.
     """
     serializer_class = ApiarioSerializer
     permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    riferimenti = {'gruppo': GRUPPO}
     filter_backends = [filters.SearchFilter]
     search_fields = ['nome', 'posizione']
 
@@ -538,10 +543,11 @@ class ApiarioViewSet(viewsets.ModelViewSet):
         return Response(serializer.data)
 
 
-class NucleoViewSet(viewsets.ModelViewSet):
+class NucleoViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """API endpoint per gestire i nuclei (mini-arnie convertibili)."""
     serializer_class = NucleoSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    riferimenti = {'apiario': SCRITTURA}
 
     def get_queryset(self):
         return Nucleo.objects.filter(
@@ -612,6 +618,8 @@ class NucleoViewSet(viewsets.ModelViewSet):
         data['nucleo'] = nucleo.pk
         serializer = ControlloNucleoSerializer(data=data)
         if serializer.is_valid():
+            verifica_riferimenti(
+                request.user, serializer.validated_data, {'colonia': SCRITTURA})
             serializer.save(utente=request.user, nucleo=nucleo)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
@@ -667,12 +675,14 @@ def invia_email_invito(invito):
     )
 
 
-class ArniaViewSet(viewsets.ModelViewSet):
+class ArniaViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """
     API endpoint per gestire le arnie.
     """
     serializer_class = ArniaSerializer
     permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    # In creazione l'apiario lo controlla perform_create (messaggi propri)
+    riferimenti = {'apiario': SCRITTURA, 'attrezzatura': ATTREZZATURA}
     filter_backends = [filters.SearchFilter]
     search_fields = ['numero', 'apiario__nome', 'nfc_id']
 
@@ -691,6 +701,8 @@ class ArniaViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         user = self.request.user
+        verifica_riferimenti(
+            user, serializer.validated_data, {'attrezzatura': ATTREZZATURA})
         apiario = serializer.validated_data.get('apiario')
         if apiario is None:
             raise PermissionDenied("Devi specificare un apiario.")
@@ -817,9 +829,10 @@ class ArniaViewSet(viewsets.ModelViewSet):
             status=status.HTTP_201_CREATED,
         )
 
-class ControlloArniaViewSet(viewsets.ModelViewSet):
+class ControlloArniaViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """API endpoint per gestire i controlli delle arnie/colonie."""
     permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    riferimenti = {'arnia': SCRITTURA, 'colonia': SCRITTURA}
     filter_backends = [filters.SearchFilter]
     search_fields = ['arnia__numero', 'colonia__apiario__nome']
 
@@ -837,10 +850,13 @@ class ControlloArniaViewSet(viewsets.ModelViewSet):
         ).distinct())
 
 
-class ReginaViewSet(viewsets.ModelViewSet):
+class ReginaViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """API endpoint per gestire le regine."""
     serializer_class = ReginaSerializer
     permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    riferimenti = {
+        'colonia': SCRITTURA, 'arnia': SCRITTURA, 'regina_madre': LETTURA,
+    }
     filter_backends = [filters.SearchFilter]
     search_fields = ['colonia__apiario__nome', 'razza']
 
@@ -861,6 +877,7 @@ class ReginaViewSet(viewsets.ModelViewSet):
             raise DRFValidationError(
                 {'colonia': "Specificare 'colonia' oppure 'arnia' per collegare la regina."}
             )
+        self.verifica_riferimenti(serializer)
         apri_storia(serializer.save())
 
     @action(detail=True, methods=['get'])
@@ -901,10 +918,11 @@ class ReginaViewSet(viewsets.ModelViewSet):
         )
 
 
-class StoriaRegineViewSet(viewsets.ModelViewSet):
+class StoriaRegineViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """API endpoint per gestire la storia delle regine nelle colonie."""
     serializer_class = StoriaRegineSerializer
     permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    riferimenti = {'colonia': SCRITTURA, 'regina': SCRITTURA}
 
     def get_queryset(self):
         apiari_accessibili = get_apiari_accessibili(self.request.user)
@@ -913,7 +931,7 @@ class StoriaRegineViewSet(viewsets.ModelViewSet):
         ).distinct()
 
 
-class ColoniaViewSet(viewsets.ModelViewSet):
+class ColoniaViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """
     API endpoint per gestire le colonie (ciclo di vita delle popolazioni di api).
     Endpoint principali:
@@ -928,6 +946,10 @@ class ColoniaViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
     filter_backends = [filters.SearchFilter]
     search_fields = ['apiario__nome', 'arnia__numero', 'nucleo__numero', 'stato']
+    riferimenti = {
+        'apiario': SCRITTURA, 'arnia': SCRITTURA, 'nucleo': SCRITTURA,
+        'colonia_origine': LETTURA, 'colonia_successore': LETTURA,
+    }
 
     def get_serializer_class(self):
         if self.action == 'list':
@@ -952,6 +974,7 @@ class ColoniaViewSet(viewsets.ModelViewSet):
             apiario = nucleo.apiario
         else:
             raise DRFValidationError("Specificare 'arnia' o 'nucleo'.")
+        self.verifica_riferimenti(serializer)
         if self._colonia_attiva_in(arnia=arnia, nucleo=nucleo).exists():
             # Un box ospita una sola colonia viva: una seconda colonia attiva
             # compariva come doppione in ogni elenco e ne duplicava la regina
@@ -1017,6 +1040,7 @@ class ColoniaViewSet(viewsets.ModelViewSet):
         serializer = ColoniaChiudiSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         d = serializer.validated_data
+        verifica_riferimenti(request.user, d, {'colonia_successore': LETTURA})
 
         colonia.stato              = d['stato']
         colonia.data_fine          = d.get('data_fine') or timezone.now().date()
@@ -1054,6 +1078,8 @@ class ColoniaViewSet(viewsets.ModelViewSet):
         serializer = ColoniaSpostaSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         d = serializer.validated_data
+        verifica_riferimenti(
+            request.user, d, {'arnia': SCRITTURA, 'nucleo': SCRITTURA})
 
         occupata = self._colonia_attiva_in(
             arnia=d.get('arnia'), nucleo=d.get('nucleo'),
@@ -1079,12 +1105,13 @@ class ColoniaViewSet(viewsets.ModelViewSet):
         )
 
 
-class FiorituraViewSet(viewsets.ModelViewSet):
+class FiorituraViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """
     API endpoint per gestire le fioriture.
     """
     serializer_class = FiorituraSerializer
     permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    riferimenti = {'apiario': SCRITTURA}
     filter_backends = [filters.SearchFilter]
     search_fields = ['pianta', 'apiario__nome']
 
@@ -1419,12 +1446,13 @@ class TipoTrattamentoViewSet(viewsets.ModelViewSet):
     serializer_class = TipoTrattamentoSerializer
     permission_classes = [permissions.IsAuthenticated]
 
-class MelarioViewSet(viewsets.ModelViewSet):
+class MelarioViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """
     API endpoint per gestire i melari.
     """
     serializer_class = MelarioSerializer
     permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    riferimenti = {'colonia': SCRITTURA}
     filter_backends = [filters.SearchFilter]
     search_fields = ['colonia__apiario__nome', 'stato']
 
@@ -1448,12 +1476,14 @@ class MelarioViewSet(viewsets.ModelViewSet):
                 qs = qs.filter(pk__in=ids)
         return qs
 
-class SmielaturaViewSet(viewsets.ModelViewSet):
+class SmielaturaViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """
     API endpoint per gestire le smielature.
     """
     serializer_class = SmielaturaSerializer
     permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    # I melari collegati passano a 'smielato': e' una scrittura anche su di loro
+    riferimenti = {'apiario': SCRITTURA, 'melari': SCRITTURA}
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ['apiario__nome', 'tipo_miele']
     ordering_fields = ['data', 'quantita_miele']
@@ -1939,12 +1969,13 @@ class GruppoViewSet(viewsets.ModelViewSet):
         serializer = ApiarioSerializer(apiari, many=True)
         return Response(serializer.data)
 
-class PagamentoViewSet(viewsets.ModelViewSet):
+class PagamentoViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """
     API endpoint per gestire i pagamenti.
     """
     serializer_class = PagamentoSerializer
     permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    riferimenti = {'gruppo': GRUPPO}
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ['descrizione', 'utente__username']
     ordering_fields = ['data', 'importo']
@@ -1980,6 +2011,7 @@ class PagamentoViewSet(viewsets.ModelViewSet):
         registrata (client vecchi), non creiamo nulla: restituiamo il pagamento
         esistente, quello collegato alla spesa.
         """
+        self.verifica_riferimenti(serializer)
         data = serializer.validated_data
         utente = data.get('utente', self.request.user)
 
@@ -2020,12 +2052,14 @@ class PagamentoViewSet(viewsets.ModelViewSet):
 
         serializer.save(utente=utente)
 
-class QuotaUtenteViewSet(viewsets.ModelViewSet):
+class QuotaUtenteViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """
     API endpoint per gestire le quote utente.
     """
     serializer_class = QuotaUtenteSerializer
     permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    # In creazione il gruppo lo controlla perform_create (stesso criterio)
+    riferimenti = {'gruppo': GRUPPO_ADMIN}
     
     def get_queryset(self):
         """
@@ -2069,12 +2103,13 @@ class QuotaUtenteViewSet(viewsets.ModelViewSet):
         serializer.save()
 
 
-class AttrezzaturaViewSet(viewsets.ModelViewSet):
+class AttrezzaturaViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """
     API endpoint per gestire le attrezzature.
     """
     serializer_class = AttrezzaturaSerializer
     permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    riferimenti = {'gruppo': GRUPPO, 'apiario': SCRITTURA}
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ['nome', 'descrizione', 'marca', 'modello']
     ordering_fields = ['nome', 'data_acquisto', 'prezzo_acquisto', 'stato']
@@ -2092,6 +2127,7 @@ class AttrezzaturaViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         from django.contrib.auth.models import User as DjangoUser
+        self.verifica_riferimenti(serializer)
         attrezzatura = serializer.save(proprietario=self.request.user)
         if attrezzatura.prezzo_acquisto and attrezzatura.prezzo_acquisto > 0:
             pagato_da = None
@@ -2114,12 +2150,13 @@ class AttrezzaturaViewSet(viewsets.ModelViewSet):
             )
 
 
-class SpesaAttrezzaturaViewSet(viewsets.ModelViewSet):
+class SpesaAttrezzaturaViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """
     API endpoint per gestire le spese attrezzatura.
     """
     serializer_class = SpesaAttrezzaturaSerializer
     permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    riferimenti = {'attrezzatura': ATTREZZATURA, 'gruppo': GRUPPO}
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ['descrizione', 'tipo']
     ordering_fields = ['data', 'importo']
@@ -2143,6 +2180,7 @@ class SpesaAttrezzaturaViewSet(viewsets.ModelViewSet):
         due volte nel bilancio. Se nei 5 minuti precedenti esiste già una spesa
         d'acquisto identica per la stessa attrezzatura, restituiamo quella.
         """
+        self.verifica_riferimenti(serializer)
         data = serializer.validated_data
         attrezzatura = data.get('attrezzatura')
         if attrezzatura is not None and data.get('tipo') == 'acquisto':
@@ -2161,12 +2199,13 @@ class SpesaAttrezzaturaViewSet(viewsets.ModelViewSet):
         serializer.save(utente=self.request.user)
 
 
-class ManutenzioneAttrezzaturaViewSet(viewsets.ModelViewSet):
+class ManutenzioneAttrezzaturaViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """
     API endpoint per gestire le manutenzioni attrezzatura.
     """
     serializer_class = ManutenzioneAttrezzaturaSerializer
     permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    riferimenti = {'attrezzatura': ATTREZZATURA}
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ['descrizione', 'tipo', 'eseguito_da']
     ordering_fields = ['data_programmata', 'data_esecuzione', 'costo']
@@ -2185,15 +2224,18 @@ class ManutenzioneAttrezzaturaViewSet(viewsets.ModelViewSet):
         return (proprie | condivise).distinct()
 
     def perform_create(self, serializer):
+        self.verifica_riferimenti(serializer)
         serializer.save(utente=self.request.user)
 
 
-class InvasettamentoViewSet(viewsets.ModelViewSet):
+class InvasettamentoViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """
     API endpoint per gestire gli invasettamenti.
     """
     serializer_class = InvasettamentoSerializer
     permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    # I kg vengono scalati dalla smielatura o dal contenitore di origine
+    riferimenti = {'smielatura': SCRITTURA, 'contenitore': PROPRIO}
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ['tipo_miele', 'lotto']
     ordering_fields = ['data', 'numero_vasetti']
@@ -2218,6 +2260,7 @@ class InvasettamentoViewSet(viewsets.ModelViewSet):
         return qs
 
     def perform_create(self, serializer):
+        self.verifica_riferimenti(serializer)
         serializer.save(utente=self.request.user)
 
     def perform_destroy(self, instance):
@@ -2313,10 +2356,12 @@ class PreferenzaMaturazionViewSet(viewsets.ModelViewSet):
             return Response({'tipo_miele': tipo, 'giorni': giorni, 'custom': False})
 
 
-class MatutatoreViewSet(viewsets.ModelViewSet):
+class MatutatoreViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """Maturatori del miele."""
     serializer_class = MatutatoreSerializer
     permission_classes = [permissions.IsAuthenticated]
+    # I kg del maturatore vengono scalati dalla smielatura di origine
+    riferimenti = {'smielatura': SCRITTURA}
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ['nome', 'tipo_miele']
     ordering_fields = ['data_inizio', 'kg_attuali']
@@ -2389,10 +2434,11 @@ class MatutatoreViewSet(viewsets.ModelViewSet):
         })
 
 
-class ContenitoreStoccaggioViewSet(viewsets.ModelViewSet):
+class ContenitoreStoccaggioViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """Contenitori di stoccaggio miele (secchi, bidoni, fusti)."""
     serializer_class = ContenitoreStoccaggioSerializer
     permission_classes = [permissions.IsAuthenticated]
+    riferimenti = {'maturatore': PROPRIO}
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ['nome', 'tipo_miele', 'tipo']
     ordering_fields = ['data_riempimento', 'kg_attuali']
@@ -2442,13 +2488,14 @@ class ContenitoreStoccaggioViewSet(viewsets.ModelViewSet):
         return Response(InvasettamentoSerializer(invasettamento, context={'request': request}).data, status=status.HTTP_201_CREATED)
 
 
-class ClienteViewSet(viewsets.ModelViewSet):
+class ClienteViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """
     API endpoint per gestire i clienti.
     Restituisce i clienti propri + quelli condivisi con i gruppi dell'utente.
     """
     serializer_class = ClienteSerializer
     permission_classes = [permissions.IsAuthenticated]
+    riferimenti = {'gruppo': GRUPPO}
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ['nome', 'email', 'telefono']
     ordering_fields = ['nome']
@@ -2462,16 +2509,18 @@ class ClienteViewSet(viewsets.ModelViewSet):
         return (propri | condivisi).distinct().select_related('utente', 'gruppo')
 
     def perform_create(self, serializer):
+        self.verifica_riferimenti(serializer)
         serializer.save(utente=self.request.user)
 
 
-class VenditaViewSet(viewsets.ModelViewSet):
+class VenditaViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """
     API endpoint per gestire le vendite.
     Restituisce le vendite proprie + quelle condivise con i gruppi dell'utente.
     """
     serializer_class = VenditaSerializer
     permission_classes = [permissions.IsAuthenticated]
+    riferimenti = {'gruppo': GRUPPO, 'cliente': CLIENTE}
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
     search_fields = ['cliente__nome', 'acquirente_nome', 'canale', 'note']
     ordering_fields = ['data']
@@ -2485,6 +2534,7 @@ class VenditaViewSet(viewsets.ModelViewSet):
         return (proprie | condivise).distinct().select_related('utente', 'gruppo', 'cliente')
 
     def perform_create(self, serializer):
+        self.verifica_riferimenti(serializer)
         serializer.save(utente=self.request.user)
 
     @action(detail=True, methods=['post'])
@@ -2512,12 +2562,13 @@ class VenditaViewSet(viewsets.ModelViewSet):
             )
 
 
-class AnalisiTelainoViewSet(viewsets.ModelViewSet):
+class AnalisiTelainoViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """
     API endpoint per gestire le analisi dei telaini.
     """
     serializer_class = AnalisiTelainoSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    riferimenti = {'arnia': SCRITTURA, 'colonia': SCRITTURA}
     parser_classes = [MultiPartParser, FormParser, JSONParser]
     filter_backends = [filters.OrderingFilter]
     ordering_fields = ['data', 'data_registrazione']
@@ -2539,6 +2590,7 @@ class AnalisiTelainoViewSet(viewsets.ModelViewSet):
         return queryset
 
     def perform_create(self, serializer):
+        self.verifica_riferimenti(serializer)
         serializer.save(utente=self.request.user)
 
 
@@ -3604,12 +3656,13 @@ def google_auth(request):
 
 # ── Varroa monitoring ────────────────────────────────────────────────────────
 
-class VarroaCheckpointViewSet(viewsets.ModelViewSet):
+class VarroaCheckpointViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """
     CRUD per i checkpoint di monitoraggio Varroa + endpoint traiettoria.
     """
     serializer_class = VarroaCheckpointSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    riferimenti = {'colonia': SCRITTURA}
     filter_backends = [filters.OrderingFilter]
     ordering_fields = ['data_campionamento', 'percentuale_calcolata']
     ordering = ['-data_campionamento']
@@ -3625,6 +3678,7 @@ class VarroaCheckpointViewSet(viewsets.ModelViewSet):
         return qs
 
     def perform_create(self, serializer):
+        self.verifica_riferimenti(serializer)
         serializer.save(utente=self.request.user)
 
     @action(detail=False, methods=['get'], url_path='traiettoria')
@@ -3684,10 +3738,13 @@ class VarroaCheckpointViewSet(viewsets.ModelViewSet):
 
 # ── ViewSet ML: pesate / alimentazione / nomadismo ──────────────────────────
 
-class PesataMelarioViewSet(viewsets.ModelViewSet):
+class PesataMelarioViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """CRUD pesate melari per dataset ML produzione miele per-colonia."""
     serializer_class = PesataMelarioSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    riferimenti = {
+        'melario': SCRITTURA, 'colonia': SCRITTURA, 'smielatura': SCRITTURA,
+    }
     filter_backends = [filters.OrderingFilter]
     ordering_fields = ['data', 'peso_lordo_kg', 'peso_netto_kg']
     ordering = ['-data', '-id']
@@ -3715,13 +3772,15 @@ class PesataMelarioViewSet(viewsets.ModelViewSet):
         return qs
 
     def perform_create(self, serializer):
+        self.verifica_riferimenti(serializer)
         serializer.save(utente=self.request.user)
 
 
-class AlimentazioneViewSet(viewsets.ModelViewSet):
+class AlimentazioneViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """CRUD somministrazioni alimentari per-colonia."""
     serializer_class = AlimentazioneSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    riferimenti = {'colonia': SCRITTURA}
     filter_backends = [filters.OrderingFilter]
     ordering_fields = ['data', 'quantita_kg']
     ordering = ['-data', '-id']
@@ -3743,13 +3802,18 @@ class AlimentazioneViewSet(viewsets.ModelViewSet):
         return qs
 
     def perform_create(self, serializer):
+        self.verifica_riferimenti(serializer)
         serializer.save(utente=self.request.user)
 
 
-class NomadismoEventViewSet(viewsets.ModelViewSet):
+class NomadismoEventViewSet(VerificaRiferimentiMixin, viewsets.ModelViewSet):
     """CRUD spostamenti di nomadismo per colonia."""
     serializer_class = NomadismoEventSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, IsOwnerOrGroupRole]
+    riferimenti = {
+        'colonia': SCRITTURA,
+        'apiario_origine': SCRITTURA, 'apiario_destinazione': SCRITTURA,
+    }
     filter_backends = [filters.OrderingFilter]
     ordering_fields = ['data_spostamento']
     ordering = ['-data_spostamento', '-id']
@@ -3768,6 +3832,7 @@ class NomadismoEventViewSet(viewsets.ModelViewSet):
         return qs
 
     def perform_create(self, serializer):
+        self.verifica_riferimenti(serializer)
         serializer.save(utente=self.request.user)
 
 
