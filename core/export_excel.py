@@ -119,10 +119,10 @@ def _righe_colonie(f: Filtri):
 
 
 def _righe_controlli(f: Filtri):
-    qs = ControlloArnia.objects.filter(
+    qs = ControlloArnia.con_peso_precedente(ControlloArnia.objects.filter(
         Q(colonia__apiario__in=f.apiari) |
         Q(colonia__isnull=True, arnia__apiario__in=f.apiari)
-    ).select_related(
+    )).select_related(
         'colonia', 'colonia__apiario', 'colonia__arnia', 'colonia__nucleo',
         'arnia', 'arnia__apiario', 'utente',
     ).distinct().order_by('-data', '-id')
@@ -135,7 +135,7 @@ def _righe_controlli(f: Filtri):
             f.bool(c.regina_vista), f.bool(c.uova_fresche), f.bool(c.celle_reali),
             c.numero_celle_reali, f.bool(c.regina_sostituita), f.bool(c.sciamatura),
             c.data_sciamatura, f.bool(c.problemi_sanitari), c.note_problemi, c.note,
-            _nome_utente(c.utente),
+            _nome_utente(c.utente), c.peso_kg, c.peso_differenza_kg,
         ]
 
 
@@ -332,6 +332,9 @@ SEZIONI = [
         ('Sciamatura', 'Swarming'), ('Data sciamatura', 'Swarm date'),
         ('Problemi sanitari', 'Health issues'), ('Note problemi', 'Issue notes'),
         _NOTE, ('Utente', 'User'),
+        # In fondo, per non spostare le colonne dei file già in uso.
+        ('Peso arnia (kg)', 'Hive weight (kg)'),
+        ('Differenza peso (kg)', 'Weight change (kg)'),
     ], _righe_controlli),
     Sezione('regine', ('Regine', 'Queens'), [
         ('ID', 'ID'), _APIARIO, _CONTENITORE, _COLONIA_ID, ('Razza', 'Breed'),
