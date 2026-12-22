@@ -32,10 +32,11 @@ def _crea_colonia(apiario, numero):
     )
 
 
-def _controllo(colonia, data, note=''):
+def _controllo(colonia, data, note='', peso_kg=None):
     return ControlloArnia.objects.create(
         colonia=colonia, arnia=colonia.arnia, data=data,
         utente=colonia.utente, telaini_scorte=3, telaini_covata=5, note=note,
+        peso_kg=peso_kg,
     )
 
 
@@ -143,6 +144,19 @@ class ExportExcelTests(TestCase):
         cella = wb['Controlli'].cell(row=2, column=17)
         self.assertEqual(cella.value, '=HYPERLINK("http://x")')
         self.assertEqual(cella.data_type, 's')
+
+    def test_peso_e_differenza_nei_controlli(self):
+        # Il peso del 2025 resta fuori dal filtro anno ma conta per la differenza.
+        _controllo(self.colonia, date(2025, 10, 1), peso_kg='30.00')
+        _controllo(self.colonia, date(2026, 5, 1))
+        _controllo(self.colonia, date(2026, 5, 10), peso_kg='28.50')
+        ws = self._workbook(sezioni='controlli', anno=2026)['Controlli']
+        intestazioni = [c.value for c in ws[1]]
+        peso = intestazioni.index('Peso arnia (kg)')
+        differenza = intestazioni.index('Differenza peso (kg)')
+        righe = self._righe(ws)
+        self.assertEqual([(r[peso], r[differenza]) for r in righe],
+                         [(28.5, -1.5), (None, None)])
 
     def test_intestazioni_in_inglese(self):
         wb = self._workbook(sezioni='controlli', lang='en')
